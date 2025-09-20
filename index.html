@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Personal Vault — Lưu ảnh, video, ghi chú (HTML, Offline + Firebase)</title>
+  <style>
+    :root{font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial;--card:#fff;--bg:#f3f4f6;--muted:#6b7280}
+    body{margin:0;background:var(--bg);padding:20px}
+    h1{margin:0 0 10px;font-size:20px}
+    .app{max-width:980px;margin:0 auto}
+    .grid{display:grid;grid-template-columns:1fr 360px;gap:16px}
+    .card{background:var(--card);border-radius:10px;padding:12px;box-shadow:0 2px 6px rgba(0,0,0,.06)}
+    label{display:block;margin-top:8px;font-size:13px;color:var(--muted)}
+    input[type=file]{width:100%}
+    textarea{width:100%;height:100px;padding:8px;border-radius:6px;border:1px solid #e5e7eb}
+    button{display:inline-block;padding:8px 12px;border-radius:8px;border:0;background:#111827;color:#fff;cursor:pointer}
+    .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+    .item{background:#fff;border-radius:8px;overflow:hidden;border:1px solid #eee}
+    .thumb{height:120px;display:flex;align-items:center;justify-content:center;background:#f8fafc}
+    .thumb img, .thumb video{max-width:100%;max-height:100%;object-fit:contain}
+    .meta{padding:8px;font-size:13px}
+    .controls{display:flex;gap:6px;flex-wrap:wrap}
+    .small{padding:6px 8px;font-size:12px}
+    .empty{color:var(--muted);padding:16px;text-align:center}
+    .export{margin-top:8px}
+    footer{margin-top:16px;color:var(--muted);font-size:13px}
+    @media(max-width:880px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h1>Personal Vault — Lưu ảnh / video / ghi chú (HTML)</h1>
+    <div class="grid">
+      <div class="card">
+        <section>
+          <label>Chế độ chia sẻ (online)</label>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+            <input id="useOnline" type="checkbox" /> <label for="useOnline" style="margin:0">Bật chế độ online (Firebase)</label>
+          </div>
+          <div style="font-size:13px;color:var(--muted);margin-bottom:8px">Nếu bật, mọi người sử dụng cùng project Firebase sẽ thấy dữ liệu chung.</div>
+
+          <label>Firebase config (dán từ Firebase Console)</label>
+          <textarea id="fbConfig" placeholder="Paste Firebase config JSON ở đây" style="height:100px"></textarea>
+          <div style="margin-top:8px">
+            <button id="btnInitFB">Khởi tạo Firebase</button>
+          </div>
+        </section>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid #eee" />
+
+        <section>
+          <label>Thêm ảnh / video</label>
+          <input id="fileInput" type="file" accept="image/*,video/*" multiple />
+          <div style="margin-top:8px">
+            <button id="btnUpload">Tải lên</button>
+            <button id="btnClearFiles" class="small">Xóa file đã chọn</button>
+          </div>
+        </section>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid #eee" />
+
+        <section>
+          <label>Thêm ghi chú</label>
+          <input id="noteTitle" placeholder="Tiêu đề (tuỳ chọn)" />
+          <textarea id="noteText" placeholder="Viết ghi chú..." ></textarea>
+          <div style="margin-top:8px">
+            <button id="btnAddNote">Lưu ghi chú</button>
+          </div>
+        </section>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid #eee" />
+
+        <section>
+          <label>Sao lưu / Khôi phục</label>
+          <div class="export">
+            <button id="btnExport">Xuất backup (JSON)</button>
+            <input id="importFile" type="file" accept="application/json" />
+            <button id="btnImport">Nhập backup</button>
+          </div>
+        </section>
+
+      </div>
+
+      <aside class="card">
+        <h3 style="margin-top:0">Kho nội dung</h3>
+        <div id="list" class="list"></div>
+        <div id="empty" class="empty">Chưa có nội dung. Hãy tải lên ảnh/video hoặc thêm ghi chú.</div>
+        <footer>
+          Dữ liệu lưu trong trình duyệt (IndexedDB) khi offline. Nếu bật chế độ Firebase, nội dung sẽ được đồng bộ lên Firestore/Storage để mọi người cùng xem.
+        </footer>
+      </aside>
+    </div>
+  </div>
+
+<script type="module">
+// --- IndexedDB (offline) ---
+const DB_NAME = 'personal_vault_db';
+const STORE = 'items';
+let db;
+async function openDB(){
+  return new Promise((res,rej)=>{
+    const r = indexedDB.open(DB_NAME,1);
+    r.onupgradeneeded = e => { const d = e.target.result; d.createObjectStore(STORE, {keyPath:'id'}); };
+    r.onsuccess = e => { db = e.target.result; res(db); };
+    r.onerror = e => rej(e.target.error);
+  });
+}
+function id(){return Date.now().toString(36) + Math.random().toString(36).slice(2,8)}
+function addItemLocal(obj){
+  return new Promise((res,rej)=>{
+    const tx = db.transaction(STORE,'readwrite'); const store = tx.objectStore(STORE);
+    store.put(obj);
+    tx.oncomplete = ()=>res(obj);
+    tx.onerror = e=>rej(e.target.error);
+  });
+}
+function getAllLocal(){
+  return new Promise((res,rej)=>{
+    const tx = db.transaction(STORE,'readonly'); const store = tx.objectStore(STORE); const req = store.getAll();
+    req.onsuccess = ()=>res(req.result);
+    req.onerror = e=>rej(e.target.error);
+  });
+}
+function deleteItemLocal(idKey){
+  return new Promise((res,rej)=>{
+    const tx = db.transaction(STORE,'readwrite'); tx.objectStore(STORE).delete(idKey);
+    tx.oncomplete = ()=>res(); tx.onerror = e=>rej(e.target.error);
+  });
+}
+
+// --- Firebase (online) ---
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
+import { getFirestore, collection, addDoc, doc, setDoc, getDocs, onSnapshot, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js';
+
+let fb = { app: null, db: null, storage: null };
+let onlineEnabled = false;
+
+function initFirebaseFromConfig(cfg){
+  try{
+    const app = initializeApp(cfg);
+    const fs = getFirestore(app);
+    const st = getStorage(app);
+    fb.app = app; fb.db = fs; fb.storage = st;
+    return true;
+  }catch(e){ console.error(e); return false; }
+}
+
+// --- UI ---
+const fileInput = document.getElementById('fileInput');
+const btnUpload = document.getElementById('btnUpload');
+const btnClearFiles = document.getElementById('btnClearFiles');
+const btnAddNote = document.getElementById('btnAddNote');
+const noteTitle = document.getElementById('noteTitle');
+const noteText = document.getElementById('noteText');
+const listEl = document.getElementById('list');
+const emptyEl = document.getElementById('empty');
+const btnExport = document.getElementById('btnExport');
+const importFile = document.getElementById('importFile');
+const btnImport = document.getElementById('btnImport');
+const useOnline = document.getElementById('useOnline');
+const fbConfig = document.getElementById('fbConfig');
+const btnInitFB = document.getElementById('btnInitFB');
+
+btnInitFB.addEventListener('click', ()=>{
+  try{
+    const cfg = JSON.parse(fbConfig.value);
+    const ok = initFirebaseFromConfig(cfg);
+    if(ok){ alert('Firebase khởi tạo xong. Bật "Bật chế độ online" để đồng bộ.'); }
+    else alert('Không khởi tạo được Firebase. Kiểm tra cấu hình.');
+  }catch(e){ alert('JSON không hợp lệ: '+e.message); }
+});
+
+useOnline.addEventListener('change', ()=>{
+  onlineEnabled = useOnline.checked;
+  if(onlineEnabled){
+    if(!fb.db){ alert('Bạn chưa khởi tạo Firebase. Dán config và nhấn Khởi tạo Firebase.'); useOnline.checked=false; onlineEnabled=false; return; }
+    startRealtimeListener();
+  } else {
+    stopRealtimeListener();
+    render();
+  }
+});
+
+// --- Firestore realtime listener ---
+let unsubscribeSnapshot = null;
+function startRealtimeListener(){
+  if(!fb.db) return;
+  const coll = collection(fb.db, 'vault_items');
+  unsubscribeSnapshot = onSnapshot(coll, snap => {
+    const arr = [];
+    snap.forEach(d=>{ const data = d.data(); data.id = d.id; arr.push(data); });
+    renderRemote(arr);
+  }, err => console.error(err));
+}
+function stopRealtimeListener(){ if(unsubscribeSnapshot) unsubscribeSnapshot(); unsubscribeSnapshot = null; }
+
+// --- Rendering ---
+async function render(){
+  if(onlineEnabled && fb.db){
+    // remote will be handled by realtime snapshot
+    return;
+  }
+  const items = await getAllLocal();
+  listEl.innerHTML = '';
+  if(!items.length){ emptyEl.style.display='block'; return; } else emptyEl.style.display='none';
+  items.sort((a,b)=>b.created - a.created);
+  for(const it of items){ listEl.appendChild(makeNode(it)); }
+}
+function renderRemote(arr){
+  listEl.innerHTML='';
+  if(!arr.length){ emptyEl.style.display='block'; return; } else emptyEl.style.display='none';
+  arr.sort((a,b)=> (b.created||0) - (a.created||0));
+  for(const it of arr){ listEl.appendChild(makeNode(it)); }
+}
+
+function makeNode(it){
+  const node = document.createElement('div'); node.className='item';
+  const thumb = document.createElement('div'); thumb.className='thumb';
+  if(it.type==='image'){
+    const img = document.createElement('img'); img.src = it.downloadUrl || (it.local && URL.createObjectURL(it.local)); thumb.appendChild(img);
+  } else if(it.type==='video'){
+    const v = document.createElement('video'); v.controls=false; v.muted=true; v.playsInline=true; v.src = it.downloadUrl || (it.local && URL.createObjectURL(it.local)); thumb.appendChild(v);
+  } else {
+    const p = document.createElement('div'); p.style.padding='12px'; p.innerText = (it.text||'').slice(0,200); thumb.appendChild(p);
+  }
+  const meta = document.createElement('div'); meta.className='meta';
+  const title = document.createElement('div'); title.style.fontWeight='600'; title.style.marginBottom='6px';
+  title.innerText = it.title || (it.type==='note' ? 'Ghi chú' : it.filename || it.type);
+  const info = document.createElement('div'); info.style.fontSize='12px'; info.style.color='#6b7280'; info.innerText = new Date(it.created || Date.now()).toLocaleString();
+  const controls = document.createElement('div'); controls.className='controls';
+  const btnView = document.createElement('button'); btnView.className='small'; btnView.innerText='Xem'; btnView.onclick = ()=>viewItem(it);
+  const btnDownload = document.createElement('button'); btnDownload.className='small'; btnDownload.innerText='Tải về'; btnDownload.onclick = ()=>downloadItem(it);
+  const btnDelete = document.createElement('button'); btnDelete.className='small'; btnDelete.innerText='Xóa';
+  btnDelete.onclick = async ()=>{
+    if(!confirm('Xác nhận xóa?')) return;
+    if(onlineEnabled && fb.db){
+      try{ await setDoc(doc(fb.db, 'vault_items', it.id), { deleted: true }, { merge:true }); alert('Đánh dấu xóa (remote)'); }catch(e){ alert('Lỗi xóa remote'); }
+    } else {
+      await deleteItemLocal(it.id); render();
+    }
+  };
+  controls.appendChild(btnView); controls.appendChild(btnDownload); controls.appendChild(btnDelete);
+  meta.appendChild(title); meta.appendChild(info); meta.appendChild(controls);
+  node.appendChild(thumb); node.appendChild(meta);
+  return node;
+}
+
+function viewItem(it){
+  const w = window.open('','_blank');
+  if(it.type==='note'){
+    w.document.write(`<pre style="white-space:pre-wrap;font-family:system-ui;padding:20px">${escapeHtml(it.text||'')}</pre>`);
+  } else if(it.type==='image' || it.type==='video'){
+    const url = it.downloadUrl || (it.local && URL.createObjectURL(it.local));
+    if(it.type==='image') w.document.write(`<img src="${url}" style="max-width:100%;height:auto;display:block;margin:20px auto">`);
+    else w.document.write(`<video controls src="${url}" style="max-width:100%;display:block;margin:20px auto"></video>`);
+  }
+}
+function downloadItem(it){
+  if(it.type==='note'){
+    const blob = new Blob([ (it.title||'') + '\n\n' + (it.text||'') ], {type:'text/plain'});
+    const a = document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=(it.title||'note')+'.txt'; a.click();
+  } else {
+    const a = document.createElement('a'); const url = it.downloadUrl || (it.local && URL.createObjectURL(it.local)); a.href=url; a.download=it.filename||('file'); a.click();
+  }
+}
+function escapeHtml(s){ return (s||'').replace(/[&<>\"]/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// --- Upload handlers ---
+btnUpload.addEventListener('click', async ()=>{
+  const files = Array.from(fileInput.files || []);
+  if(!files.length){ alert('Chưa chọn file.'); return; }
+  for(const f of files){
+    const type = f.type.startsWith('image/') ? 'image' : (f.type.startsWith('video/') ? 'video' : 'file');
+    const item = { id: id(), type, filename: f.name, created: Date.now() };
+    if(onlineEnabled && fb.storage && fb.db){
+      // upload to storage then create doc
+      try{
+        const p = storageRef(fb.storage, `vault/${item.id}_${f.name}`);
+        await uploadBytes(p, f);
+        const url = await getDownloadURL(p);
+        const docRef = await addDoc(collection(fb.db, 'vault_items'), { ...item, downloadUrl: url, created: serverTimestamp() });
+        console.log('uploaded remote', docRef.id);
+      }catch(e){ console.error(e); alert('Lỗi upload remote: '+e.message); }
+    } else {
+      // store local blob for offline
+      item.local = f; // store blob in indexedDB (structured clone) — some browsers allow
+      await addItemLocal(item);
+    }
+  }
+  fileInput.value=''; render();
+});
+
+btnClearFiles.addEventListener('click', ()=>{ fileInput.value=''; });
+
+btnAddNote.addEventListener('click', async ()=>{
+  const t = noteText.value.trim(); if(!t){ alert('Ghi chú trống'); return; }
+  const item = { id:id(), type:'note', title: noteTitle.value.trim(), text: t, created: Date.now() };
+  if(onlineEnabled && fb.db){
+    try{ await addDoc(collection(fb.db, 'vault_items'), { ...item, created: serverTimestamp() }); }
+    catch(e){ alert('Lỗi lưu remote: '+e.message); }
+  } else { await addItemLocal(item); }
+  noteText.value=''; noteTitle.value=''; render();
+});
+
+// --- Export / Import (like before) ---
+btnExport.addEventListener('click', async ()=>{
+  const items = await getAllLocal();
+  const out = [];
+  for(const it of items){
+    if(it.local){ const base = await blobToBase64(it.local); out.push({...it, local: base}); }
+    else out.push(it);
+  }
+  const blob = new Blob([JSON.stringify(out)],{type:'application/json'});
+  const a = document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='vault-backup-'+new Date().toISOString()+'.json'; a.click();
+});
+
+btnImport.addEventListener('click', async ()=>{
+  const file = importFile.files[0]; if(!file){ alert('Chưa chọn file JSON'); return; }
+  const text = await file.text();
+  try{
+    const arr = JSON.parse(text);
+    for(const it of arr){
+      const newItem = Object.assign({}, it);
+      if(newItem.local && typeof newItem.local === 'string'){
+        newItem.local = base64ToBlob(newItem.local);
+      }
+      newItem.id = newItem.id || id();
+      try{ await deleteItemLocal(newItem.id); } catch(e){}
+      await addItemLocal(newItem);
+    }
+    alert('Nhập xong'); render();
+  }catch(e){ alert('Không đọc được file: '+e.message); }
+});
+
+// helpers
+function blobToBase64(blob){ return new Promise((res)=>{ const r = new FileReader(); r.onload = ()=>res(r.result.split(',')[1]); r.readAsDataURL(blob); }); }
+function base64ToBlob(b64){ try{
+  if(b64.startsWith('data:')){ const parts = b64.split(','); const arr = atob(parts[1]); const n = arr.length; const u8 = new Uint8Array(n); for(let i=0;i<n;i++) u8[i]=arr.charCodeAt(i); return new Blob([u8], {type: parts[0].match(/:(.*?);/)[1]}); }
+  const arr = atob(b64); const n = arr.length; const u8 = new Uint8Array(n); for(let i=0;i<n;i++) u8[i]=arr.charCodeAt(i); return new Blob([u8]);
+}catch(e){ return new Blob(); }}
+
+// init
+(async ()=>{ await openDB(); render(); })();
+
+</script>
+</body>
+</html>
